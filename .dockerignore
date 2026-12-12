@@ -1,0 +1,6 @@
+*
+!app.py
+!requirements.txt
+!provider/
+!provider/*.py
+!provider/LICENSE

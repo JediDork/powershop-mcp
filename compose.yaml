@@ -1,0 +1,13 @@
+services:
+  powershop:
+    build: .
+    image: ${POWERSHOP_IMAGE:-powershop-mcp:local}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8020:8000"
+    volumes:
+      - session:/data
+    environment:
+      MCP_TOKEN: ${MCP_TOKEN:?Set MCP_TOKEN first}
+volumes:
+  session:
