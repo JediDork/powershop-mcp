@@ -12,7 +12,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from mcp.server.fastmcp import FastMCP
-from provider.api import PowershopAPIClient
+import aiohttp
+from provider.api import PowershopAPIClient, ProviderHTTPError
 
 NZ = ZoneInfo("Pacific/Auckland")
 STORE = Path(os.getenv("DATA_DIR", "data")) / "session.json"
@@ -29,6 +30,33 @@ def save(state, path=None):
     os.replace(f.name, path)
 
 
+def describe_failure(exc):
+    """Never log response bodies, URLs, exception messages or request data."""
+    if isinstance(exc, ProviderHTTPError):
+        hint = {
+            404: "Check the account email and app.powershop.nz access. The endpoint may have changed.",
+            429: "Rate limited. Wait before retrying.",
+            403: "Provider refused the request.",
+            401: "Provider rejected authentication.",
+        }.get(exc.status, "Check provider availability and client compatibility.")
+        return f"{exc.step} HTTP {exc.status}. {hint}"
+    if isinstance(exc, PermissionError):
+        return "Permission denied. Check the data volume is writable by the container user (UID 10001)."
+    if isinstance(exc, aiohttp.ClientConnectorDNSError):
+        return "DNS lookup failed. Check container DNS."
+    if isinstance(exc, aiohttp.ClientSSLError):
+        return "TLS validation failed. Check clock and certificates."
+    if isinstance(exc, TimeoutError):
+        return "Timeout. Check outbound HTTPS access."
+    if isinstance(exc, aiohttp.ClientConnectionError):
+        return "Connection failed. Check outbound HTTPS access."
+    if isinstance(exc, OSError):
+        return f"Operating system error {exc.errno}. Check volume space and permissions."
+    if isinstance(exc, json.JSONDecodeError):
+        return "Invalid JSON. Check the indicated operation."
+    return type(exc).__name__
+
+
 async def environment_login(submitted_code=None):
     """One login attempt per deployment. Never replace a working session."""
     if STORE.exists():
@@ -43,13 +71,20 @@ async def environment_login(submitted_code=None):
         print(message, file=sys.stderr, flush=True)
 
     api = PowershopAPIClient()
+    stage = "read pending request"
     try:
         state = json.loads(pending.read_text()) if pending.exists() else {}
         if state.get("email") != email or state.get("request") != request:
             if code:
                 report("Clear POWERSHOP_OTP to request a matching email code.")
                 return
+            stage = "check session storage"
+            STORE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=STORE.parent):
+                pass
+            stage = "request email code"
             journey = await api.send_otp(email)
+            stage = "save pending request"
             save(dict(email=email, request=request, journey=journey), pending)
             report("Code requested. Use complete_login through your trusted MCP client.")
             return
@@ -59,20 +94,28 @@ async def environment_login(submitted_code=None):
         if state.get("attempted"):
             report("Code already attempted. Clear POWERSHOP_OTP and change POWERSHOP_REQUEST_ID.")
             return
+        stage = "record attempt"
         save(dict(state, attempted=True), pending)
+        stage = "verify code"
         await api.verify_otp(email, code, state["journey"])
+        stage = "load account"
         accounts = (await api.get_account_info())["viewer"]["accounts"]
         choices = [(a["number"], p["id"]) for a in accounts for p in a.get("properties") or []]
+        stage = "select property"
         index = int(os.getenv("POWERSHOP_PROPERTY_INDEX") or (1 if len(choices) == 1 else 0))
         if not 1 <= index <= len(choices):
             report("Property selection required. Use interactive login to identify the property.")
             return
         account, prop = choices[index-1]
+        stage = "save session"
         save(dict(account=account, property=prop, token=api.refresh_token))
+        stage = "remove pending request"
         pending.unlink(missing_ok=True)
         report("Powershop session saved. Remove POWERSHOP_OTP if set.")
-    except Exception:
-        report("Login failed. Check data permissions and network. Clear POWERSHOP_OTP and change POWERSHOP_REQUEST_ID to retry.")
+    except Exception as exc:
+        report(f"Login failed at {stage}: {describe_failure(exc)}")
+        if stage in ("verify code", "load account", "save session", "select property"):
+            report("For a fresh code run python app.py login in the container console, then restart.")
     finally:
         await api.close()
 
@@ -232,8 +275,8 @@ if __name__ == "__main__":
     if mode == ["login"]:
         try:
             asyncio.run(login())
-        except Exception:
-            sys.exit("Login failed. Check account, email code and data directory permissions.")
+        except Exception as exc:
+            sys.exit("Login failed: " + describe_failure(exc))
     elif mode == ["http"]:
         import uvicorn
         gateway = protected(server.streamable_http_app(), os.getenv("MCP_TOKEN",""))

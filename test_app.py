@@ -114,3 +114,22 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, {"status":"failed_check_server_logs"})
         self.api.verify_otp.assert_awaited_once()
         self.assertNotIn("001234",app.STORE.with_name("pending.json").read_text())
+
+    async def test_failure_diagnostics(self):
+        from io import StringIO
+        from contextlib import redirect_stderr
+        for error, expected in [(app.ProviderHTTPError("email request", 404), "HTTP 404"),
+                                (app.ProviderHTTPError("email request", 429), "Rate limited"),
+                                (TimeoutError("sensitive"), "Timeout")]:
+            self.api.send_otp.side_effect = error
+            log = StringIO()
+            with redirect_stderr(log):
+                await app.environment_login()
+            self.assertIn(expected,log.getvalue())
+            self.assertNotIn("sensitive",log.getvalue())
+            self.assertNotIn("test@example.invalid",log.getvalue())
+
+    async def test_preflight(self):
+        with patch("app.tempfile.TemporaryFile", side_effect=PermissionError()):
+            await app.environment_login()
+        self.api.send_otp.assert_not_awaited()

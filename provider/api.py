@@ -121,6 +121,13 @@ query measurements(
   }
 }
 """
+class ProviderHTTPError(Exception):
+    def __init__(self, step, status):
+        self.step = step
+        self.status = int(status)
+        super().__init__(step, self.status)
+
+
 class AuthError(Exception):
     """Raised when authentication fails (email not found, token expired, etc.)."""
 
@@ -173,10 +180,8 @@ class PowershopAPIClient:
             json=payload,
             headers={"content-type": "application/json", "X-Client-Platform": "web"},
         ) as resp:
-            if resp.status == 404:
-                raise AuthError("Email address not found on any Powershop account")
-            if not resp.ok:
-                raise AuthError(f"Failed to send OTP: HTTP {resp.status}")
+            if not 200 <= resp.status < 300:
+                raise ProviderHTTPError("email request", resp.status)
         return journey_id
 
     async def verify_otp(self, email: str, otp: str, journey_id: str) -> Dict[str, str]:
@@ -194,9 +199,9 @@ class PowershopAPIClient:
             json=payload,
             headers={"content-type": "application/json", "X-Client-Platform": "web"},
         ) as resp:
+            if not 200 <= resp.status < 300:
+                raise ProviderHTTPError("email verification", resp.status)
             data = await resp.json()
-            if not resp.ok:
-                raise OTPError(data.get("error", "OTP verification failed"))
             custom_token = data.get("customToken")
             if not custom_token:
                 raise OTPError("No custom token returned by OTP validator")
@@ -215,9 +220,9 @@ class PowershopAPIClient:
             allow_redirects=False,
             json={"token": custom_token, "returnSecureToken": True},
         ) as resp:
+            if not 200 <= resp.status < 300:
+                raise ProviderHTTPError("token exchange", resp.status)
             data = await resp.json()
-            if not resp.ok:
-                raise AuthError(f"Firebase custom-token exchange failed")
             id_token = data["idToken"]
             refresh_token = data["refreshToken"]
             expires_in = int(data.get("expiresIn", 3600))
@@ -278,9 +283,8 @@ class PowershopAPIClient:
                 "content-type": "application/json",
             },
         ) as resp:
-            body = await resp.text()
-            if not resp.ok:
-                raise ValueError(f"GraphQL HTTP {resp.status}")
+            if not 200 <= resp.status < 300:
+                raise ProviderHTTPError("account query", resp.status)
             data = await resp.json(content_type=None)
         if "errors" in data:
             raise ValueError(data["errors"][0].get("message", "GraphQL error"))
