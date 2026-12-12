@@ -120,3 +120,18 @@ class SecureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(portal.page.await_args_list[-1].args,("/customers/1/shop",))
         finally:
             await portal.session.close()
+
+    async def test_signed_in_password_field(self):
+        doc = html.fromstring('<div><a href="/customer/logout">Logout</a><input type="password"><a href="/customers/1/shop">Shop</a></div>')
+        self.assertEqual(await app.portal.resolve_customer(doc),"/customers/1")
+
+    async def test_cooldown_preserves_safe_reason(self):
+        portal = Secure()
+        portal.page = AsyncMock(side_effect=[html.fromstring(LOGIN),
+            html.fromstring('<div>Incorrect email or password: private@example.invalid'+LOGIN+'</div>')])
+        for reason in ("invalid login details","Login paused"):
+            with self.assertRaisesRegex(PortalError,reason) as err:
+                await portal.read("shop")
+            self.assertIn("invalid login details",str(err.exception))
+            self.assertNotIn("private@",str(err.exception))
+        self.assertEqual(portal.page.await_count,2)

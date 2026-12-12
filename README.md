@@ -224,7 +224,16 @@ with `{}` to test a signed-in request.
 | Multiple customer accounts | The connector stops before selecting an account. Automatic selection is unsupported. |
 | Signed-in navigation but no customer link | Check for a property selector or a changed landing page. |
 | Unrecognised login response | Check the portal for a notice. Report the message without private account data. |
-| Login paused | Wait five minutes after a failed sign-in before retrying. |
+| Login paused | Wait the displayed time. The original reason remains visible and no login is retried while paused. |
+
+To compare the values provided by Portainer with known working Secure credentials,
+open a trusted interactive console inside your own container and run
+`python -m provider.check_config`. Both prompts are hidden. The check is local,
+prints only match status and makes no login requests. A match confirms that the
+container received the intended values, not that Powershop accepts them.
+If a value differs, check the stack variable mapping and recreate the container.
+If the portal reports a lock or extra verification, stop automated retries and
+check the account directly. Never paste credentials into chat or issue reports.
 
 The connector checks the final URL and same-site customer links. If a signed-in
 overview has no customer link, it can follow one known read-only navigation link.

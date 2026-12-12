@@ -69,12 +69,28 @@ def account_ids(doc):
 
 
 def check_sign_in(doc):
+    text = plain(doc)
+    paths = {portal_path(doc, h) for h in doc.xpath("//a/@href")}
     if doc.xpath('//input[@autocomplete="one-time-code"]') or re.search(
-        r"enter (?:your |the )?(?:verification|security) code", plain(doc), re.I
+        r"enter (?:your |the )?(?:verification|security) code", text, re.I
     ):
         raise PortalError("Powershop requires additional verification. Check the portal in your browser.")
-    if doc.xpath('//input[@type="password"]'):
-        raise PortalError("Powershop returned the sign-in form. Verify Secure login in a browser and check the container credentials.")
+    if doc.xpath('//input[@type="password"]') and "/customer/logout" not in paths:
+        # Classify locally. Never expose the returned HTML or provider messages.
+        hints = (
+            (r"account (?:is |has been )?locked|too many (?:failed |login )?attempts",
+             "Powershop reports a login lock or attempt limit. Stop retries and check the portal."),
+            (r"incorrect (?:email|password)|invalid (?:email|password|login|credentials)|(?:email|password)[^.]{0,45}(?:incorrect|invalid|not recognised|not recognized|did not match)",
+             "Powershop reports invalid login details. Check the Secure credentials locally."),
+            (r"cookies? (?:are |is )?(?:blocked|disabled)|session (?:has )?expired|invalid authenticity token",
+             "Powershop reports a cookie or session problem during login."),
+            (r"verify (?:that )?you are human|complete the captcha",
+             "Powershop requires browser verification. Check the portal manually."),
+        )
+        for pattern, message in hints:
+            if re.search(pattern, text, re.I):
+                raise PortalError(message)
+        raise PortalError("Powershop returned the sign-in form without a recognised reason. Check credentials locally and confirm browser login.")
     if len(account_ids(doc)) > 1:
         raise PortalError("Multiple customer accounts found. No account selected.")
 
@@ -140,6 +156,7 @@ class Secure:
         self.guard = asyncio.Lock()
         self.retry_after = 0
         self.customer = None
+        self.last_failure = None
 
     async def page(self, url, form=None):
         for _ in range(6):
@@ -158,9 +175,21 @@ class Secure:
     async def connect(self):
         if self.session and not self.session.closed:
             return
-        if monotonic() < self.retry_after:
-            raise PortalError("Login paused after failure. Check account settings before retrying.")
-        self.retry_after = monotonic()+300
+        remaining = self.retry_after - monotonic()
+        if remaining > 0:
+            raise PortalError(f"Login paused for {int(remaining)+1}s. {self.last_failure}")
+        try:
+            await self.sign_in()
+        except Exception as exc:
+            self.retry_after = monotonic()+300
+            self.last_failure = str(exc) if isinstance(exc, PortalError) else "Portal connection or response error."
+            if self.session and not self.session.closed:
+                await self.session.close()
+            raise PortalError(self.last_failure) from None
+        self.last_failure = None
+        self.retry_after = 0
+
+    async def sign_in(self):
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25))
         email = os.environ.get("POWERSHOP_EMAIL","").strip()
         password = os.environ.get("POWERSHOP_PASSWORD","")
@@ -168,7 +197,6 @@ class Secure:
             raise PortalError("Configure POWERSHOP_EMAIL and POWERSHOP_PASSWORD locally.")
         doc = await self.page(*login_form(await self.page(ROOT), email, password))
         self.customer = await self.resolve_customer(doc)
-        self.retry_after = 0
 
     async def resolve_customer(self, doc):
         check_sign_in(doc)
