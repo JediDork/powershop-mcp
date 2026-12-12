@@ -211,6 +211,25 @@ Run `billing_summary` to verify Powershop access separately.
 | 421 | Match the Host header, including port, to MCP_ALLOWED_HOSTS. |
 | Tools list works but billing fails | Check Powershop login, platform and container logs. |
 
+### Secure sign-in troubleshooting
+
+If Postman returns a tool error, the request reached MCP. A successful
+`capabilities` call confirms the configured mode only. Run `get_shop_offers`
+with `{}` to test a signed-in request.
+
+| Secure response | Next step |
+|---|---|
+| Returned the sign-in form | Verify the email and password directly in the Secure portal and check the values in the running container. |
+| Additional verification | Check the browser login flow. The adapter cannot complete extra verification. |
+| Multiple customer accounts | The connector stops before selecting an account. Automatic selection is unsupported. |
+| Signed-in navigation but no customer link | Check for a property selector or a changed landing page. |
+| Unrecognised login response | Check the portal for a notice. Report the message without private account data. |
+| Login paused | Wait five minutes after a failed sign-in before retrying. |
+
+The connector checks the final URL and same-site customer links. If a signed-in
+overview has no customer link, it can follow one known read-only navigation link.
+Do not share passwords, cookies or raw login pages in troubleshooting reports.
+
 ### Nginx reverse proxy
 
 Use the [complete TLS server block](examples/nginx.conf) inside the Nginx http context.

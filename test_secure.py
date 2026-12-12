@@ -83,3 +83,40 @@ class SecureTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app,"PowershopAPIClient") as client:
             await app.environment_login()
             client.assert_not_called()
+
+    async def test_landing_route(self):
+        from provider.secure import ROOT
+        doc = html.fromstring("<p>Welcome</p>",base_url=ROOT+"customers/123/usage")
+        self.assertEqual(await app.portal.resolve_customer(doc),"/customers/123")
+
+    async def test_account_overview(self):
+        doc = html.fromstring('<div><a href="/customer/logout">Logout</a><a href="/usage">Usage</a></div>')
+        app.portal.page.return_value=html.fromstring('<a href="/customers/123/statement/account_reviews">Bills</a>')
+        self.assertEqual(await app.portal.resolve_customer(doc),"/customers/123")
+        app.portal.page.assert_awaited_once_with("/usage")
+
+    async def test_login_diagnostics(self):
+        for markup, reason in [(LOGIN,"sign-in form"),('<input autocomplete="one-time-code">',"additional verification"),
+                ('<a href="https://example.org/customers/1/shop">Shop</a>',"Unrecognised"),
+                ('<a href="/customer/logout">Logout</a>',"property selection"),
+                ('<div><a href="/customers/1/shop"></a><a href="/customers/2/usage"></a></div>',"Multiple")]:
+            with self.assertRaisesRegex(PortalError,reason):
+                await app.portal.resolve_customer(html.fromstring(markup))
+        app.portal.page.assert_not_awaited()
+
+    def test_submit_value(self):
+        form=LOGIN.replace("</form>",'<input type="submit" name="commit" value="Login"></form>')
+        self.assertEqual(login_form(html.fromstring(form),"a","b")[1]["commit"],"Login")
+
+    async def test_secure_sign_in_to_shop(self):
+        from provider.secure import ROOT
+        portal = Secure()
+        portal.page = AsyncMock(side_effect=[
+            html.fromstring(LOGIN,base_url=ROOT),
+            html.fromstring('<a href="/customers/1/usage?period=1">Usage</a>'),
+            html.fromstring(SHOP)])
+        try:
+            self.assertEqual((await portal.read("shop"))[0]["offer_id"], "42")
+            self.assertEqual(portal.page.await_args_list[-1].args,("/customers/1/shop",))
+        finally:
+            await portal.session.close()

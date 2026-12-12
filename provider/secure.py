@@ -44,7 +44,39 @@ def login_form(doc, email, password):
     fields = dict(form.form_values())
     fields[emails[0].name] = email
     fields[passwords[0].name] = password
-    return local(form.action or ROOT), fields
+    submit = form.xpath('.//input[@type="submit" and @name] | .//button[@type="submit" and @name]')
+    if len(submit) == 1:
+        fields[submit[0].get("name")] = submit[0].get("value", "")
+    return local(form.action or doc.base_url or ROOT), fields
+
+
+def portal_path(doc, href):
+    """Read account links only on the NZ portal, including relative navigation."""
+    try:
+        return urlsplit(local(urljoin(doc.base_url or ROOT, href))).path
+    except (PortalError, ValueError):
+        return ""
+
+
+def account_ids(doc):
+    # A landing page may itself be the only account-specific link.
+    ids = set()
+    for href in [doc.base_url or ROOT, *doc.xpath("//a/@href")]:
+        match = re.match(r"^/customers/([0-9]+)(?:/|$)", portal_path(doc, href))
+        if match:
+            ids.add(match[1])
+    return ids
+
+
+def check_sign_in(doc):
+    if doc.xpath('//input[@autocomplete="one-time-code"]') or re.search(
+        r"enter (?:your |the )?(?:verification|security) code", plain(doc), re.I
+    ):
+        raise PortalError("Powershop requires additional verification. Check the portal in your browser.")
+    if doc.xpath('//input[@type="password"]'):
+        raise PortalError("Powershop returned the sign-in form. Verify Secure login in a browser and check the container credentials.")
+    if len(account_ids(doc)) > 1:
+        raise PortalError("Multiple customer accounts found. No account selected.")
 
 
 def cents(value):
@@ -112,7 +144,8 @@ class Secure:
     async def page(self, url, form=None):
         for _ in range(6):
             async with self.session.request("POST" if form else "GET", local(url),
-                                            data=form, allow_redirects=False) as response:
+                                            data=form, allow_redirects=False,
+                                            headers={"Origin": ROOT.rstrip("/"), "Referer": ROOT} if form else {}) as response:
                 if response.status in (301, 302, 303):
                     url = local(urljoin(str(response.url), response.headers["Location"]))
                     form = None
@@ -134,15 +167,27 @@ class Secure:
         if not email or not password:
             raise PortalError("Configure POWERSHOP_EMAIL and POWERSHOP_PASSWORD locally.")
         doc = await self.page(*login_form(await self.page(ROOT), email, password))
-        customers = set()
-        for href in doc.xpath("//a/@href"):
-            m = re.fullmatch(r"/customers/([0-9]+)/(?:balance|shop|statement)/?",urlsplit(href).path)
-            if m:
-                customers.add(m[1])
-        if len(customers) != 1 or doc.xpath('//input[@type="password"]'):
-            raise PortalError("Could not verify one signed-in account. Check login or property selection in the portal.")
-        self.customer = "/customers/"+customers.pop()
+        self.customer = await self.resolve_customer(doc)
         self.retry_after = 0
+
+    async def resolve_customer(self, doc):
+        check_sign_in(doc)
+        customers = account_ids(doc)
+        if not customers:
+            # Only follow a known read-only report after a signed-in landing page.
+            paths = {portal_path(doc, href) for href in doc.xpath("//a/@href")}
+            if "/customer/logout" in paths:
+                report = next((p for p in ("/usage", "/reports/meter_readings", "/properties")
+                               if p in paths), None)
+                if report:
+                    doc = await self.page(report)
+                    check_sign_in(doc)
+                    customers = account_ids(doc)
+            if not customers:
+                if "/customer/logout" in paths:
+                    raise PortalError("Signed-in navigation found but no customer link. Check property selection in Powershop.")
+                raise PortalError("Unrecognised login response. No customer links or logout link. Check for a portal notice or extra sign-in step.")
+        return "/customers/" + customers.pop()
 
     async def read(self, report, offer_id=None):
         async with self.guard:
