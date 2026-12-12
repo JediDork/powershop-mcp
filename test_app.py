@@ -38,3 +38,50 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             body = dict(jsonrpc="2.0", id=1, method="tools/list", params={})
             r = c.post("/mcp",json=body,headers=headers)
             self.assertEqual(len(r.json()["result"]["tools"]),4)
+
+class LoginTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for item in (patch.object(app, "STORE", app.Path(self.tmp.name)/"session.json"),
+                     patch.dict(app.os.environ, {"POWERSHOP_EMAIL":"test@example.invalid"}, clear=True),
+                     patch.object(app,"PowershopAPIClient",return_value=AsyncMock())):
+            item.start()
+            self.addCleanup(item.stop)
+        self.api = app.PowershopAPIClient.return_value
+        self.api.send_otp.return_value = "journey"
+        self.api.refresh_token = "mock-token"
+        self.api.get_account_info.return_value = {"viewer":{"accounts":[
+            {"number":"A","properties":[{"id":"P"}]}]}}
+
+    async def test_redeploy(self):
+        await app.environment_login()
+        await app.environment_login()
+        self.api.send_otp.assert_awaited_once()
+        app.os.environ["POWERSHOP_OTP"] = "001234"
+        await app.environment_login()
+        await app.environment_login()
+        self.api.verify_otp.assert_awaited_once_with("test@example.invalid","001234","journey")
+        self.assertEqual(app.json.loads(app.STORE.read_text())["property"], "P")
+        self.assertFalse(app.STORE.with_name("pending.json").exists())
+        self.assertEqual(app.STORE.stat().st_mode & 0o777, 0o600)
+
+    async def test_rejected_code(self):
+        await app.environment_login()
+        app.os.environ["POWERSHOP_OTP"] = "001234"
+        self.api.verify_otp.side_effect = RuntimeError("invalid")
+        await app.environment_login()
+        await app.environment_login()
+        self.api.verify_otp.assert_awaited_once()
+        self.assertFalse(app.STORE.exists())
+        app.os.environ.update(POWERSHOP_OTP="", POWERSHOP_REQUEST_ID="2")
+        await app.environment_login()
+        self.assertEqual(self.api.send_otp.await_count,2)
+
+    async def test_multiple_properties(self):
+        self.api.get_account_info.return_value["viewer"]["accounts"][0]["properties"].append({"id":"Q"})
+        await app.environment_login()
+        app.os.environ["POWERSHOP_OTP"] = "001234"
+        await app.environment_login()
+        self.assertFalse(app.STORE.exists())

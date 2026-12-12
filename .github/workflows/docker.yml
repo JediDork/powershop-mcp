@@ -18,6 +18,7 @@ jobs:
       - run: python -m unittest -v
       - run: docker build -t powershop-test .
       - run: docker run --rm --entrypoint python powershop-test -c 'import app'
+      - run: sh examples/test-proxy.sh
   publish:
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

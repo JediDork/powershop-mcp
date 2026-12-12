@@ -21,11 +21,60 @@ lock = asyncio.Lock()
 client = None
 
 
-def save(state):
+def save(state, path=None):
+    path = path or STORE
     STORE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=STORE.parent, delete=False) as f:
         json.dump(state, f)
-    os.replace(f.name, STORE)
+    os.replace(f.name, path)
+
+
+async def environment_login():
+    """One login attempt per deployment. Never replace a working session."""
+    if STORE.exists():
+        return
+    email = os.getenv("POWERSHOP_EMAIL", "").strip()
+    code = os.getenv("POWERSHOP_OTP", "").strip()
+    if not email:
+        return
+    request = os.getenv("POWERSHOP_REQUEST_ID", "1")
+    pending = STORE.with_name("pending.json")
+    def report(message):
+        print(message, file=sys.stderr, flush=True)
+
+    api = PowershopAPIClient()
+    try:
+        state = json.loads(pending.read_text()) if pending.exists() else {}
+        if state.get("email") != email or state.get("request") != request:
+            if code:
+                report("Clear POWERSHOP_OTP to request a matching email code.")
+                return
+            journey = await api.send_otp(email)
+            save(dict(email=email, request=request, journey=journey), pending)
+            report("Code requested. Set POWERSHOP_OTP and redeploy with the same volume.")
+            return
+        if not code:
+            report("Waiting for POWERSHOP_OTP. Change POWERSHOP_REQUEST_ID to resend.")
+            return
+        if state.get("attempted"):
+            report("Code already attempted. Clear POWERSHOP_OTP and change POWERSHOP_REQUEST_ID.")
+            return
+        save(dict(state, attempted=True), pending)
+        await api.verify_otp(email, code, state["journey"])
+        accounts = (await api.get_account_info())["viewer"]["accounts"]
+        choices = [(a["number"], p["id"]) for a in accounts for p in a.get("properties") or []]
+        index = int(os.getenv("POWERSHOP_PROPERTY_INDEX") or (1 if len(choices) == 1 else 0))
+        if not 1 <= index <= len(choices):
+            report("Property selection required. Use interactive login to identify the property.")
+            return
+        account, prop = choices[index-1]
+        save(dict(account=account, property=prop, token=api.refresh_token))
+        pending.unlink(missing_ok=True)
+        report("Powershop session saved. Remove login variables and redeploy.")
+    except Exception:
+        report("Login failed. Check data permissions and network. Clear POWERSHOP_OTP and change POWERSHOP_REQUEST_ID to retry.")
+    finally:
+        await api.close()
 
 
 async def login():
@@ -52,7 +101,7 @@ async def fetch(*args):
     global client
     async with lock:
         if not STORE.exists():
-            raise ValueError("Run python app.py login locally first.")
+            raise ValueError("Complete Powershop login first. Check local server logs.")
         try:
             state = json.loads(STORE.read_text())
             if client is None:
@@ -170,9 +219,12 @@ if __name__ == "__main__":
             sys.exit("Login failed. Check account, email code and data directory permissions.")
     elif mode == ["http"]:
         import uvicorn
-        uvicorn.run(protected(server.streamable_http_app(), os.getenv("MCP_TOKEN","")),
+        gateway = protected(server.streamable_http_app(), os.getenv("MCP_TOKEN",""))
+        asyncio.run(environment_login())
+        uvicorn.run(gateway,
                     host="0.0.0.0", port=8000, access_log=False)
     elif not mode:
+        asyncio.run(environment_login())
         server.run()
     else:
         sys.exit("Usage: python app.py [login|http]")

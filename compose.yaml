@@ -9,5 +9,9 @@ services:
       - session:/data
     environment:
       MCP_TOKEN: ${MCP_TOKEN:?Set MCP_TOKEN first}
+      POWERSHOP_EMAIL: "${POWERSHOP_EMAIL:-}"
+      POWERSHOP_OTP: "${POWERSHOP_OTP:-}"
+      POWERSHOP_REQUEST_ID: "${POWERSHOP_REQUEST_ID:-1}"
+      POWERSHOP_PROPERTY_INDEX: "${POWERSHOP_PROPERTY_INDEX:-}"
 volumes:
   session:
