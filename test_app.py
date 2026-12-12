@@ -37,7 +37,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                        "Accept":"application/json, text/event-stream"}
             body = dict(jsonrpc="2.0", id=1, method="tools/list", params={})
             r = c.post("/mcp",json=body,headers=headers)
-            self.assertEqual(len(r.json()["result"]["tools"]),4)
+            self.assertIn("complete_login", [t["name"] for t in r.json()["result"]["tools"]])
 
 class LoginTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -85,3 +85,32 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         app.os.environ["POWERSHOP_OTP"] = "001234"
         await app.environment_login()
         self.assertFalse(app.STORE.exists())
+
+    async def test_mcp_login(self):
+        await app.environment_login()
+        from contextlib import redirect_stderr
+        from io import StringIO
+        log = StringIO()
+        with redirect_stderr(log):
+            result = await app.server.call_tool("complete_login", {"code":"001234"})
+        self.assertIn("session_saved", str(result))
+        self.assertNotIn("001234", str(result)+log.getvalue()+app.STORE.read_text())
+        self.assertNotIn("mock-token", str(result)+log.getvalue())
+        self.assertEqual((await app.complete_login("001234"))["status"],"already_configured")
+        self.api.verify_otp.assert_awaited_once_with("test@example.invalid","001234","journey")
+
+    async def test_no_pending_or_wrong_email(self):
+        await app.complete_login("001234")
+        await app.environment_login()
+        app.os.environ["POWERSHOP_EMAIL"] = "other@example.invalid"
+        await app.complete_login("001234")
+        self.api.verify_otp.assert_not_awaited()
+
+    async def test_failed_mcp_login(self):
+        await app.environment_login()
+        self.api.verify_otp.side_effect = ValueError("001234")
+        for _ in range(2):
+            result = await app.complete_login("001234")
+            self.assertEqual(result, {"status":"failed_check_server_logs"})
+        self.api.verify_otp.assert_awaited_once()
+        self.assertNotIn("001234",app.STORE.with_name("pending.json").read_text())

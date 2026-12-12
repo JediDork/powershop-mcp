@@ -29,12 +29,12 @@ def save(state, path=None):
     os.replace(f.name, path)
 
 
-async def environment_login():
+async def environment_login(submitted_code=None):
     """One login attempt per deployment. Never replace a working session."""
     if STORE.exists():
         return
     email = os.getenv("POWERSHOP_EMAIL", "").strip()
-    code = os.getenv("POWERSHOP_OTP", "").strip()
+    code = submitted_code if submitted_code is not None else os.getenv("POWERSHOP_OTP", "").strip()
     if not email:
         return
     request = os.getenv("POWERSHOP_REQUEST_ID", "1")
@@ -51,10 +51,10 @@ async def environment_login():
                 return
             journey = await api.send_otp(email)
             save(dict(email=email, request=request, journey=journey), pending)
-            report("Code requested. Set POWERSHOP_OTP and redeploy with the same volume.")
+            report("Code requested. Use complete_login through your trusted MCP client.")
             return
         if not code:
-            report("Waiting for POWERSHOP_OTP. Change POWERSHOP_REQUEST_ID to resend.")
+            report("Waiting for complete_login. Change POWERSHOP_REQUEST_ID to resend.")
             return
         if state.get("attempted"):
             report("Code already attempted. Clear POWERSHOP_OTP and change POWERSHOP_REQUEST_ID.")
@@ -70,11 +70,28 @@ async def environment_login():
         account, prop = choices[index-1]
         save(dict(account=account, property=prop, token=api.refresh_token))
         pending.unlink(missing_ok=True)
-        report("Powershop session saved. Remove login variables and redeploy.")
+        report("Powershop session saved. Remove POWERSHOP_OTP if set.")
     except Exception:
         report("Login failed. Check data permissions and network. Clear POWERSHOP_OTP and change POWERSHOP_REQUEST_ID to retry.")
     finally:
         await api.close()
+
+
+@server.tool()
+async def complete_login(code: str) -> dict[str, str]:
+    """Verify the pending Powershop email code once. Only use a trusted private client.
+    Pass the code as text to preserve leading zeroes. Never include it in a chat message.
+    """
+    async with lock:
+        if STORE.exists():
+            return {"status": "already_configured"}
+        if not os.getenv("POWERSHOP_EMAIL", "").strip() or not STORE.with_name("pending.json").exists():
+            return {"status": "no_pending_request"}
+        code = code.strip()
+        if not code or len(code) > 64 or not code.isascii() or not code.isalnum():
+            return {"status": "invalid_format"}
+        await environment_login(submitted_code=code)
+        return {"status": "session_saved" if STORE.exists() else "failed_check_server_logs"}
 
 
 async def login():

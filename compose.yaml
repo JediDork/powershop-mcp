@@ -4,14 +4,11 @@ services:
     image: ${POWERSHOP_IMAGE:-powershop-mcp:local}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8020:8000"
+      - "8020:8000"
     volumes:
       - session:/data
     environment:
       MCP_TOKEN: ${MCP_TOKEN:?Set MCP_TOKEN first}
       POWERSHOP_EMAIL: "${POWERSHOP_EMAIL:-}"
-      POWERSHOP_OTP: "${POWERSHOP_OTP:-}"
-      POWERSHOP_REQUEST_ID: "${POWERSHOP_REQUEST_ID:-1}"
-      POWERSHOP_PROPERTY_INDEX: "${POWERSHOP_PROPERTY_INDEX:-}"
 volumes:
   session:

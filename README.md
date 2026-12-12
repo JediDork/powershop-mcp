@@ -7,6 +7,7 @@ The private web API may change. This project is independent of Powershop.
 
 | Tool | Inputs | Output |
 |---|---|---|
+| complete_login | code (text) | Verify one pending email code during setup |
 | daily_usage | start, end | Combined kWh by NZ calendar day, inclusive, up to 62 days |
 | hourly_usage | day | Local hourly kWh with UTC offsets, including daylight saving |
 | compare_usage | start, end, monitor_kwh | Difference from a monitor total over completed days |
@@ -26,7 +27,8 @@ purchases or account changes are provided.
 [Portainer stack](compose.portainer.yaml) uses the published image.
 [Local Compose](compose.yaml) builds from source. Use one stack per property.
 The container runs as UID 10001, listens on 8000 and stores its login in /data.
-Only port 8020 on the Docker host's loopback address is published by default.
+Port 8020 is published on all host interfaces. Restrict access with a firewall.
+Use localhost or HTTPS through a trusted proxy. Never expose port 8020 directly to the internet.
 On upgrades keep your existing stack name and volume mapping, including session:/data
 if you used the local Compose file. Never run two instances against one volume.
 
@@ -39,16 +41,11 @@ Do not paste your actual credentials into the YAML or commit them to Git.
 services:
   powershop-mcp:
     image: ghcr.io/jedidork/powershop-mcp:latest
-    restart: unless-stopped
     ports:
-      - "${BIND_IP:-127.0.0.1}:8020:8000"
+      - "8020:8000"
     environment:
-      TZ: Pacific/Auckland
-      MCP_TOKEN: "${MCP_TOKEN:?Set MCP_TOKEN first}"
-      POWERSHOP_EMAIL: "${POWERSHOP_EMAIL:-}"
-      POWERSHOP_OTP: "${POWERSHOP_OTP:-}"
-      POWERSHOP_REQUEST_ID: "${POWERSHOP_REQUEST_ID:-1}"
-      POWERSHOP_PROPERTY_INDEX: "${POWERSHOP_PROPERTY_INDEX:-}"
+      MCP_TOKEN: ${MCP_TOKEN}
+      POWERSHOP_EMAIL: ${POWERSHOP_EMAIL}
     volumes:
       - powershop-data:/data
 volumes:
@@ -63,7 +60,7 @@ first. Legacy accounts that cannot sign in on this platform are unsupported.
 No developer account, Powershop API key, customer number or password is required.
 
 * **POWERSHOP_EMAIL** is the email address you use to sign in to Powershop.
-* **POWERSHOP_OTP** comes from Powershop by email after the first deployment.
+* **The one-time code** comes from Powershop by email after the first deployment.
   Use the code requested by this container, not a separate web or app login.
   Check spam and the container logs if it does not arrive. Keep this code private.
 * **MCP_TOKEN** is a separate secret you create yourself. It lets your MCP client
@@ -89,36 +86,25 @@ try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
 openssl rand -hex 32
 ```
 
-### Sign in without a console
+### Sign in once, without redeploying
 
-This uses Powershop NZ email verification. There is no password setting.
+1. Set **MCP_TOKEN** and **POWERSHOP_EMAIL** in Portainer and deploy. Powershop emails
+   a code when there is no saved session or pending request.
+2. In the running container's interactive console run `python submit_code.py`.
+   Enter the code at the hidden prompt. This calls the server's **complete_login**
+   tool over local MCP using the existing bearer token.
+   Alternatively use a trusted private MCP tool form with the code as a string.
+   Avoid chat messages and clients that store tool inputs.
+3. Look for `session_saved`, then call **billing_summary**. The server stores the
+   refresh token and selected account/property in /data, never the code. It refuses
+   further codes while configured. Keep the volume when updating the container.
 
-1. Use the MCP_TOKEN you generated above.
-   Set MCP_TOKEN and POWERSHOP_EMAIL. Leave POWERSHOP_OTP empty. Deploy.
-2. Check container logs for "Code requested". Set POWERSHOP_OTP to the emailed
-   code as text, preserving leading zeroes. Keep the same email, request ID and volume.
-   Update the stack promptly, recreating the container so it receives the new environment.
-3. Wait for "Powershop session saved". Remove POWERSHOP_EMAIL and POWERSHOP_OTP
-   from stack variables and recreate the container again. Keep MCP_TOKEN and the volume.
-   The server refreshes the saved session. A saved session takes precedence over login variables.
-
-Docker administrators can inspect environment variables and stack history.
-Prefer the interactive method below on shared hosts. Never send your OTP to an MCP client.
-The server can start before login finishes. Listing tools alone does not confirm login.
-Call billing_summary to verify account access.
-
-| Variable | Purpose |
-|---|---|
-| MCP_TOKEN | Required for HTTP. Random ASCII secret, at least 32 characters. Separate from Powershop login. |
-| POWERSHOP_EMAIL | Account email during initial setup. Blank disables automatic sign-in. |
-| POWERSHOP_OTP | Temporary email code for the pending request only. |
-| POWERSHOP_REQUEST_ID | Defaults to 1. To resend after expiry or failure, clear the code, increment this value, redeploy, then repeat step 2. |
-| POWERSHOP_PROPERTY_INDEX | Optional 1-based position across account properties. Multiple properties require explicit selection. Use interactive login if unsure. |
-| BIND_IP | Portainer example only. Defaults to 127.0.0.1. Avoid publishing plain HTTP to a LAN or the internet. |
-
-If the saved login expires, use interactive login to replace it, then restart.
-To use a different property, repeat interactive login. A failed code is attempted once per request.
-For updates in Portainer select the option to pull the latest image when redeploying.
+**Recovery.** Each pending request allows one verification attempt. For an expired
+or rejected code run `python app.py login` in the container console to request a fresh
+code and select the property, then restart the container. Use this method for multiple
+properties or to replace an expired session. The optional environment settings
+POWERSHOP_OTP, POWERSHOP_REQUEST_ID and POWERSHOP_PROPERTY_INDEX remain supported
+for customised deployments. They are omitted from the example.
 
 ### Local build and interactive login
 
@@ -144,7 +130,7 @@ without registry access.
 
 Use a Streamable HTTP client at http://127.0.0.1:8020/mcp and configure its
 Authorization header with Bearer followed by a space and the MCP_TOKEN value.
-Only loopback is published. Browser Origin requests are rejected. Keep this
+Browser Origin requests are rejected. Keep this
 private. A remote client requires a separately secured HTTPS gateway, compatible
 authentication and an upstream Host header such as localhost:8000.
 No public endpoint or OAuth provider is included.
@@ -185,7 +171,7 @@ directory differs. The default is ./data. Stdio trusts the invoking local user.
 
 Use one server per account and property. The refresh token is stored in plaintext
 in a restricted session file. Protect the volume, backups and .env. The underlying
-login may have broader rights than the four tools. Never post codes, account data,
+login may have broader rights than the MCP tools. Never post codes, account data,
 tokens or session files in issues. Any authorised client can read household usage.
 Stop the service before switching accounts. To remove local credentials, stop the
 service and delete the session file or run docker compose down -v for a dedicated
