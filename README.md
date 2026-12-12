@@ -85,6 +85,8 @@ volumes:
   powershop-data:
 ```
 
+Connecting from a different machine? See [Postman and LAN access](#postman-and-lan-access) before deploying.
+
 ### Where do I get the login credentials?
 
 **Secure:** Set POWERSHOP_EMAIL and POWERSHOP_PASSWORD to the credentials you use
@@ -172,16 +174,42 @@ The workflow attempts to publish linux/amd64 images to GHCR on main after tests.
 Registry visibility is independent of repository visibility. Building locally works
 without registry access.
 
-Use a Streamable HTTP client at http://127.0.0.1:8020/mcp and configure its
-Authorization header with Bearer followed by a space and the MCP_TOKEN value.
-Postman Desktop can omit Origin. Supplied origins are checked by the MCP SDK.
-For direct LAN access add an exact host and port under the service's environment,
-for example `MCP_ALLOWED_HOSTS: "192.0.2.10:8020"`. Replace the example with
-the address in your client URL, without the scheme or path. Separate multiple
-hosts with commas. Loopback remains enabled. Keep this
-private. A remote client requires a separately secured HTTPS gateway, compatible
-authentication and an upstream Host header such as localhost:8000.
-No public endpoint or OAuth provider is included.
+## Postman and LAN access
+
+These steps apply to both Secure and App accounts. For a client on the Docker host
+use `http://127.0.0.1:8020/mcp`. Loopback works with the example stack as written.
+
+For a client on another machine, add this optional line inside the service's
+existing `environment` section in either Compose file or the Portainer stack editor.
+
+```yaml
+      MCP_ALLOWED_HOSTS: "192.0.2.10:8020"
+```
+
+Replace the example address with the Docker host's IP or DNS name and the published
+port used by your client. Omit the scheme and path. Separate multiple entries with
+commas. This checks the destination Host header, not the client's source IP.
+Adding a Portainer variable alone does not pass it into the container unless the
+stack references it. Pull the updated image and recreate the container with the same volume.
+
+| MCP connection setting | Value |
+|---|---|
+| Transport | Streamable HTTP |
+| Example LAN URL | `http://192.0.2.10:8020/mcp` |
+| Bearer token | Value of MCP_TOKEN |
+| Host | Let the client derive it from the URL |
+| Origin | Leave unset. Empty is also accepted. The SDK validates supplied origins. |
+
+Use plain HTTP only on a trusted private network. Use HTTPS for remote access.
+Connect, list tools and run `capabilities` to check the selected platform.
+Run `billing_summary` to verify Powershop access separately.
+
+| Response | What to check |
+|---|---|
+| 401 | Check the bearer token against MCP_TOKEN. |
+| 403 | Check whether a client or proxy supplied an untrusted Origin. |
+| 421 | Match the Host header, including port, to MCP_ALLOWED_HOSTS. |
+| Tools list works but billing fails | Check Powershop login, platform and container logs. |
 
 ### Nginx reverse proxy
 
