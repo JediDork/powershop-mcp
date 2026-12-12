@@ -36,6 +36,17 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             headers = {"Authorization":"Bearer "+token, "Host":"localhost:8000",
                        "Accept":"application/json, text/event-stream"}
             body = dict(jsonrpc="2.0", id=1, method="tools/list", params={})
+            lan = dict(headers, Host="192.0.2.10:8020")
+            self.assertEqual(c.post("/mcp",json=body,headers=lan).status_code,421)
+            settings = app.server.settings.transport_security
+            with patch.object(settings, "allowed_hosts", list(settings.allowed_hosts)), patch.dict(
+                app.os.environ, MCP_ALLOWED_HOSTS="192.0.2.10:8020"
+            ):
+                app.configure_hosts(settings)
+                self.assertEqual(c.post("/mcp",json=body,headers=lan).status_code,200)
+                self.assertEqual(c.post("/mcp",json=body,headers=dict(lan, Origin="")).status_code,200)
+                self.assertEqual(c.post("/mcp",json=body,headers=dict(lan, Origin="http://localhost:8020")).status_code,200)
+                self.assertEqual(c.post("/mcp",json=body,headers=dict(lan, Origin="https://untrusted.invalid")).status_code,403)
             r = c.post("/mcp",json=body,headers=headers)
             self.assertIn("complete_login", [t["name"] for t in r.json()["result"]["tools"]])
 

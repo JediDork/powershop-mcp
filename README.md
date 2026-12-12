@@ -174,7 +174,11 @@ without registry access.
 
 Use a Streamable HTTP client at http://127.0.0.1:8020/mcp and configure its
 Authorization header with Bearer followed by a space and the MCP_TOKEN value.
-Browser Origin requests are rejected. Keep this
+Postman Desktop can omit Origin. Supplied origins are checked by the MCP SDK.
+For direct LAN access add an exact host and port under the service's environment,
+for example `MCP_ALLOWED_HOSTS: "192.0.2.10:8020"`. Replace the example with
+the address in your client URL, without the scheme or path. Separate multiple
+hosts with commas. Loopback remains enabled. Keep this
 private. A remote client requires a separately secured HTTPS gateway, compatible
 authentication and an upstream Host header such as localhost:8000.
 No public endpoint or OAuth provider is included.

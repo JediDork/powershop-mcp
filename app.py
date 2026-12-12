@@ -365,13 +365,25 @@ async def billing_summary() -> dict:
                 dates=account.get("billingOptions"))
 
 
+def configure_hosts(settings):
+    """Add exact host:port entries for direct clients without changing Origin policy."""
+    for entry in os.getenv("MCP_ALLOWED_HOSTS", "").split(","):
+        host = entry.strip()
+        if not host:
+            continue
+        if any(c in host for c in "*/?#@") or any(c.isspace() for c in host):
+            raise ValueError("MCP_ALLOWED_HOSTS requires exact host or host:port entries")
+        if host not in settings.allowed_hosts:
+            settings.allowed_hosts.append(host)
+
+
 def protected(app, secret):
     if len(secret) < 32 or not secret.isascii():
         raise ValueError("Set a random MCP_TOKEN of at least 32 ASCII characters")
     async def gate(scope, receive, send):
         if scope["type"] == "http":
             headers = dict(scope["headers"])
-            if b"origin" in headers or not hmac.compare_digest(
+            if not hmac.compare_digest(
                 headers.get(b"authorization", b""), ("Bearer "+secret).encode()
             ):
                 from starlette.responses import Response
@@ -391,6 +403,7 @@ if __name__ == "__main__":
             sys.exit("Login failed: " + describe_failure(exc))
     elif mode == ["http"]:
         import uvicorn
+        configure_hosts(server.settings.transport_security)
         gateway = protected(server.streamable_http_app(), os.getenv("MCP_TOKEN",""))
         asyncio.run(environment_login())
         uvicorn.run(gateway,
