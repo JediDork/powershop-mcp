@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 
 from mcp.server.fastmcp import FastMCP
 import aiohttp
-from provider.api import PowershopAPIClient, ProviderHTTPError
+from provider.api import PowershopAPIClient, ProviderHTTPError, _VOUCHERS_QUERY
+from provider.secure import Secure
 
 NZ = ZoneInfo("Pacific/Auckland")
 STORE = Path(os.getenv("DATA_DIR", "data")) / "session.json"
@@ -28,6 +29,103 @@ def save(state, path=None):
     with tempfile.NamedTemporaryFile(mode="w", dir=STORE.parent, delete=False) as f:
         json.dump(state, f)
     os.replace(f.name, path)
+
+
+def secure_mode():
+    default = "secure" if os.getenv("POWERSHOP_PASSWORD") else "app"
+    mode = os.getenv("POWERSHOP_PLATFORM", default).lower().strip()
+    if mode not in {"secure","app"}:
+        raise ValueError("Use POWERSHOP_PLATFORM=secure or app")
+    return mode == "secure"
+
+
+portal = Secure()
+shop_lock = asyncio.Lock()
+SHOP_MESSAGE = ("Shop unavailable on the app API in this version. "
+                "Use get_owned_packs for redeemable packs, or open Powershop to browse offers.")
+
+
+def unavailable():
+    return {"available": False, "platform": "app", "message": SHOP_MESSAGE}
+
+
+@server.tool()
+async def capabilities() -> dict:
+    """Report configured platform and feature availability, independent of login status."""
+    legacy = secure_mode()
+    return dict(platform="secure" if legacy else "app", shop=legacy,
+                shop_notice=None if legacy else SHOP_MESSAGE, billing_summary=True,
+                daily_and_hourly_usage=not legacy, owned_packs=not legacy,
+                purchase_execution=False, account_holder_checkout=legacy)
+
+
+@server.tool()
+async def get_owned_packs() -> dict:
+    """Redeemable packs already bought on the app platform. Not a shop catalogue."""
+    if secure_mode():
+        return dict(available=False, message="Use Transactions > Powerpacks Purchased in the secure portal.")
+    result = await fetch("owned")
+    return dict(available=True, more=bool(result["pageInfo"]["hasNextPage"]), packs=[
+        dict(name=n["displayName"], available_from=n.get("availableFrom"),
+             balance_nzd=int(n["balance"])/100, value_nzd=int(n["voucherValue"])/100)
+        for edge in result["edges"] if (n := edge.get("node")) and int(n["balance"])>0])
+
+
+@server.tool()
+async def get_power_coverage() -> dict:
+    """Secure portal daily estimates and uncovered cost, distinct from invoice balance."""
+    if not secure_mode():
+        return dict(available=False, message="Daily dashboard estimates require secure. See get_owned_packs.")
+    return dict(available=True, **await portal.read("balance"))
+
+
+@server.tool()
+async def get_shop_offers(min_discount_pct: float = 0) -> dict:
+    """Current secure Shop packs ranked by savings percentage. App users receive an availability notice."""
+    if not secure_mode():
+        return unavailable()
+    if not 0 <= min_discount_pct <= 100:
+        raise ValueError("Use 0 to 100 percent")
+    rows = await portal.read("shop")
+    return dict(available=True, checked_at=datetime.now(NZ).isoformat(),
+                offers=[r for r in rows if r["discount_pct"] >= min_discount_pct])
+
+
+@server.tool()
+async def check_shop_changes(min_discount_pct: float = 10) -> dict:
+    """Poll Secure Shop. Return new or changed qualifying offers since the previous poll at this threshold."""
+    if not secure_mode():
+        return unavailable()
+    async with shop_lock:
+        result = await get_shop_offers(min_discount_pct)
+        path = STORE.with_name("shop-watch.json")
+        previous = json.loads(path.read_text()) if path.exists() else {}
+        threshold = str(float(min_discount_pct))
+        old = previous.get(threshold, [])
+        current = result["offers"]
+        changes = [r for r in current if r not in old]
+        initial = threshold not in previous
+        previous[threshold] = current
+        save(previous, path)
+        return dict(available=True, initial=initial, checked_at=result["checked_at"],
+                    qualifying_count=len(current), new_or_changed=changes)
+
+
+@server.tool()
+async def prepare_purchase(offer_id: str, quantity: int = 1) -> dict:
+    """Verify a fresh quote for manual account-holder approval. Never modifies a cart or buys power."""
+    if not secure_mode():
+        return unavailable()
+    if quantity < 1 or not offer_id.isascii() or not offer_id.isdigit():
+        raise ValueError("Choose a listed offer ID and positive quantity.")
+    item = await portal.read("detail", offer_id)
+    if quantity > item["maximum"]:
+        raise ValueError("Quantity exceeds the displayed pack limit.")
+    return dict(available=True, quote=item, quantity=quantity, checked_at=datetime.now(NZ).isoformat(),
+                total_nzd=round(item["price_nzd"]*quantity,2),
+                total_saving_nzd=round(item["saving_nzd"]*quantity,2),
+                status="Review timing, total and availability in Powershop. Account holder must complete checkout.",
+                purchased=False)
 
 
 def describe_failure(exc):
@@ -59,6 +157,9 @@ def describe_failure(exc):
 
 async def environment_login(submitted_code=None):
     """One login attempt per deployment. Never replace a working session."""
+    if secure_mode():
+        print("Secure platform selected. Shop login occurs on first request.", file=sys.stderr)
+        return
     if STORE.exists():
         return
     email = os.getenv("POWERSHOP_EMAIL", "").strip()
@@ -125,6 +226,8 @@ async def complete_login(code: str) -> dict[str, str]:
     """Verify the pending Powershop email code once. Only use a trusted private client.
     Pass the code as text to preserve leading zeroes. Never include it in a chat message.
     """
+    if secure_mode():
+        return {"status":"secure_uses_password"}
     async with lock:
         if STORE.exists():
             return {"status": "already_configured"}
@@ -158,6 +261,8 @@ async def login():
 
 
 async def fetch(*args):
+    if secure_mode():
+        raise ValueError("Interval usage unavailable on Secure. Use get_power_coverage for estimates.")
     global client
     async with lock:
         if not STORE.exists():
@@ -167,6 +272,9 @@ async def fetch(*args):
             if client is None:
                 client = PowershopAPIClient(state["token"])
             try:
+                if args == ("owned",):
+                    data = await client._graphql(_VOUCHERS_QUERY, {"accountNumber":state["account"]})
+                    return data["vouchersForAccount"]
                 if args:
                     return await client.get_measurements(state["account"], state["property"], *args)
                 return await client.get_account_data(state["account"])
@@ -250,6 +358,8 @@ async def compare_usage(start: date, end: date, monitor_kwh: float) -> dict:
 @server.tool()
 async def billing_summary() -> dict:
     """Account balance in NZD and billing dates. No names, addresses or account IDs."""
+    if secure_mode():
+        return await portal.read("billing")
     account = await fetch()
     return dict(balance_nzd=account["balance"]/100 if account.get("balance") is not None else None,
                 dates=account.get("billingOptions"))
@@ -272,6 +382,8 @@ def protected(app, secret):
 
 if __name__ == "__main__":
     mode = sys.argv[1:]
+    if mode == ["login"] and secure_mode():
+        sys.exit("Secure uses POWERSHOP_EMAIL and POWERSHOP_PASSWORD. No OTP required.")
     if mode == ["login"]:
         try:
             asyncio.run(login())

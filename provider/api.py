@@ -336,3 +336,39 @@ class PowershopAPIClient:
             return [e["node"] for e in measurements.get("edges", []) if e.get("node")]
         return []
 
+_VOUCHERS_QUERY = """
+query vouchersForAccount(
+  $accountNumber: ID!
+  $availableBeforeDate: Date
+  $availableFromDate: Date
+) {
+  vouchersForAccount(
+    accountNumber: $accountNumber
+    redeemableOnly: true
+    first: 100
+    availableBeforeDate: $availableBeforeDate
+    availableFromDate: $availableFromDate
+  ) {
+    edges {
+      node {
+        id
+        displayName
+        availableFrom
+        purchasedAt
+        voucherValue
+        balance
+        redemptions {
+          claimedAt
+          credit {
+            grossAmount
+          }
+        }
+      }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}
+"""

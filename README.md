@@ -1,17 +1,49 @@
 # Powershop MCP · New Zealand
 
 Unofficial, self-hosted, read-only Model Context Protocol server for accounts on
-[app.powershop.nz](https://app.powershop.nz). No Home Assistant installation required.
+[secure.powershop.co.nz](https://secure.powershop.co.nz) or [app.powershop.nz](https://app.powershop.nz). No Home Assistant installation required.
 Experimental. Tested with synthetic data. Live account behaviour still needs verification.
 The private web API may change. This project is independent of Powershop.
 
-| Tool | Inputs | Output |
+## One server, two platforms
+
+**Shop unavailable on the app API in this version.** The app API integration exposes
+redeemable packs you already own. These are different from offers for sale.
+Shop tools remain visible and return `available: false` with an explanation on App.
+Never interpret that response or a login failure as an empty shop.
+
+| Tool | Secure (email and password) | App (email code) |
 |---|---|---|
-| complete_login | code (text) | Verify one pending email code during setup |
-| daily_usage | start, end | Combined kWh by NZ calendar day, inclusive, up to 62 days |
-| hourly_usage | day | Local hourly kWh with UTC offsets, including daylight saving |
-| compare_usage | start, end, monitor_kwh | Difference from a monitor total over completed days |
-| billing_summary | none | Account balance in NZD and billing dates |
+| capabilities | Feature list | Feature list |
+| billing_summary | Invoice balance | Balance and billing dates |
+| get_shop_offers | Current listed packs ranked by percentage saved | Unavailable |
+| check_shop_changes | New and changed qualifying offers | Unavailable |
+| prepare_purchase | Price-checked link for manual review | Unavailable |
+| get_power_coverage | Estimated daily usage, cost and uncovered amount when shown | Unavailable |
+| get_owned_packs | Use the portal's purchase history | First 100 redeemable packs, with more flag |
+| complete_login | Unnecessary | Verify email code |
+| daily_usage, hourly_usage, compare_usage | Unavailable | Combined usage and comparison |
+
+### Shop monitoring and approval
+
+Call `get_shop_offers` for the current listing. The discount is savings divided by
+face value. Future packs can have restrictions on when the credit becomes usable.
+Estimates are not a running debt or an invoice. Only the default Shop listing is read.
+
+To monitor changes, have a trusted scheduler call `check_shop_changes` periodically
+(e.g. once per day). Notify only when `new_or_changed` contains offers. The first
+successful poll returns all qualifying packs. Subsequent polls compare with the last
+successful poll at the same min_discount_pct (default 10). Polling state is shared
+across clients on the same volume. No built-in schedule or message delivery.
+
+For manual checkout call `prepare_purchase` with the offer_id and quantity.
+It reloads the listing and checks the detail page price, value and quantity limit.
+It returns a non-binding quote and a private review URL. Only the account holder
+should open the link and check the terms, price, eligibility, cart and payment in
+Powershop. No tool adds packs, accepts payment details or executes purchases.
+No response from a chat client is treated as purchase authorisation.
+
+### App interval reports
 
 Use YYYY-MM-DD dates. For example, ask for hourly usage on 2025-03-02.
 For comparison, supply your monitor's full kWh total over the same dates and property.
@@ -26,7 +58,7 @@ purchases or account changes are provided.
 
 [Portainer stack](compose.portainer.yaml) uses the published image.
 [Local Compose](compose.yaml) builds from source. Use one stack per property.
-The container runs as UID 10001, listens on 8000 and stores its login in /data.
+The container runs as UID 10001, listens on 8000 and stores watch state and App sessions in /data.
 Port 8020 is published on all host interfaces. Restrict access with a firewall.
 Use localhost or HTTPS through a trusted proxy. Never expose port 8020 directly to the internet.
 On upgrades keep your existing stack name and volume mapping, including session:/data
@@ -46,6 +78,7 @@ services:
     environment:
       MCP_TOKEN: ${MCP_TOKEN}
       POWERSHOP_EMAIL: ${POWERSHOP_EMAIL}
+      POWERSHOP_PASSWORD: "${POWERSHOP_PASSWORD:-}"
     volumes:
       - powershop-data:/data
 volumes:
@@ -54,10 +87,21 @@ volumes:
 
 ### Where do I get the login credentials?
 
-You need access to the email inbox for an existing New Zealand account on
-[app.powershop.nz](https://app.powershop.nz). Check that you can sign in there
-first. Legacy accounts that cannot sign in on this platform are unsupported.
-No developer account, Powershop API key, customer number or password is required.
+**Secure:** Set POWERSHOP_EMAIL and POWERSHOP_PASSWORD to the credentials you use
+at secure.powershop.co.nz. Set MCP_TOKEN as below. A nonempty password selects
+Secure automatically. Redeploy with the updated Compose mapping. Verify with
+`capabilities` then `get_shop_offers`. No email code or console login is needed.
+Login is attempted on the first data request. Cookies stay in process memory.
+This experimental adapter requires one unambiguous account, server-rendered HTML
+and a normal sign-in form. Extra sign-in challenges and account selection are
+unsupported. If login fails, verify it in the portal. Failed login attempts have
+a five-minute cooldown. Do not send your password in chat or commit it to Git.
+Docker administrators can inspect environment variables. Use a private host.
+
+**App:** Leave POWERSHOP_PASSWORD empty. You need access to the email inbox for
+your app.powershop.nz account. Use the one-time code instructions below.
+For custom deployments POWERSHOP_PLATFORM=app or secure overrides automatic
+selection. Use a separate volume for each account.
 
 * **POWERSHOP_EMAIL** is the email address you use to sign in to Powershop.
 * **The one-time code** comes from Powershop by email after the first deployment.
@@ -86,7 +130,7 @@ try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
 openssl rand -hex 32
 ```
 
-### Sign in once, without redeploying
+### App only — sign in once, without redeploying
 
 1. Set **MCP_TOKEN** and **POWERSHOP_EMAIL** in Portainer and deploy. Powershop emails
    a code when there is no saved session or pending request.
@@ -106,7 +150,7 @@ properties or to replace an expired session. The optional environment settings
 POWERSHOP_OTP, POWERSHOP_REQUEST_ID and POWERSHOP_PROPERTY_INDEX remain supported
 for customised deployments. They are omitted from the example.
 
-### Local build and interactive login
+### App only — local build and interactive login
 
 Use a trusted machine with Docker Compose v2 and an interactive terminal.
 

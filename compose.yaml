@@ -10,5 +10,6 @@ services:
     environment:
       MCP_TOKEN: ${MCP_TOKEN:?Set MCP_TOKEN first}
       POWERSHOP_EMAIL: "${POWERSHOP_EMAIL:-}"
+      POWERSHOP_PASSWORD: "${POWERSHOP_PASSWORD:-}"
 volumes:
   session:

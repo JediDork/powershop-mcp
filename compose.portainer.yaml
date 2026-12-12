@@ -6,6 +6,7 @@ services:
     environment:
       MCP_TOKEN: ${MCP_TOKEN}
       POWERSHOP_EMAIL: ${POWERSHOP_EMAIL}
+      POWERSHOP_PASSWORD: "${POWERSHOP_PASSWORD:-}"
     volumes:
       - powershop-data:/data
 volumes:
