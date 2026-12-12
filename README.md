@@ -55,11 +55,45 @@ volumes:
   powershop-data:
 ```
 
+### Where do I get the login credentials?
+
+You need access to the email inbox for an existing New Zealand account on
+[app.powershop.nz](https://app.powershop.nz). Check that you can sign in there
+first. Legacy accounts that cannot sign in on this platform are unsupported.
+No developer account, Powershop API key, customer number or password is required.
+
+* **POWERSHOP_EMAIL** is the email address you use to sign in to Powershop.
+* **POWERSHOP_OTP** comes from Powershop by email after the first deployment.
+  Use the code requested by this container, not a separate web or app login.
+  Check spam and the container logs if it does not arrive. Keep this code private.
+* **MCP_TOKEN** is a separate secret you create yourself. It lets your MCP client
+  access the server. Powershop does not supply it. Generate it once using one
+  command below, then copy only the resulting 64 characters into Portainer.
+  Store the same value in your client's secure bearer token field. In Portainer
+  enter the value alone without quotes or the word Bearer.
+* The server obtains and renews its own Powershop refresh token after successful
+  verification. Leave it in the persistent volume. You never need to copy it.
+
+**Windows PowerShell** (including Windows PowerShell 5.1)
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+[BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+```
+
+**Linux, macOS or NAS shell with OpenSSL**
+
+```sh
+openssl rand -hex 32
+```
+
 ### Sign in without a console
 
 This uses Powershop NZ email verification. There is no password setting.
 
-1. Generate a persistent MCP_TOKEN with `openssl rand -hex 32`. Store it securely.
+1. Use the MCP_TOKEN you generated above.
    Set MCP_TOKEN and POWERSHOP_EMAIL. Leave POWERSHOP_OTP empty. Deploy.
 2. Check container logs for "Code requested". Set POWERSHOP_OTP to the emailed
    code as text, preserving leading zeroes. Keep the same email, request ID and volume.
